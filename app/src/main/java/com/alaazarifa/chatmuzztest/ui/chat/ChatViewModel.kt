@@ -8,6 +8,7 @@ import com.alaazarifa.chatmuzztest.domain.usecase.GetChatConversationUseCase
 import com.alaazarifa.chatmuzztest.domain.usecase.MarkMessagesAsReadUseCase
 import com.alaazarifa.chatmuzztest.domain.usecase.SendMessageUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,22 +19,26 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class ChatViewModel @Inject constructor(
+open class ChatViewModel @Inject constructor(
     private val getChatConversationUseCase: GetChatConversationUseCase,
     private val sendMessageUseCase: SendMessageUseCase,
     private val markMessagesAsReadUseCase: MarkMessagesAsReadUseCase,
     private val getAllUsersUseCase: GetAllUsersUseCase,
-    ) : ViewModel() {
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var allUsers: List<User> = emptyList()
 
+    // Keeps track of the current conversation loading job so we can cancel it when switching users
+    private var conversationJob: Job? = null
+
     init {
         loadUsers()
     }
 
+    // Loads all users from the database and automatically switches to the first user
     private fun loadUsers() {
         viewModelScope.launch {
             getAllUsersUseCase()
@@ -43,54 +48,62 @@ class ChatViewModel @Inject constructor(
                 .collectLatest { users ->
                     allUsers = users
                     if (users.isNotEmpty()) {
-                        // Start with first user (Mike)
                         switchUser(users[0].id)
+                    } else {
+                        _uiState.update { it.copy(isLoading = false) }
                     }
                 }
         }
     }
 
+    // Switches the chat to a different user and loads their conversation
     fun switchUser(userID: Int) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+        val currentUser = allUsers.find { it.id == userID }
+        val otherUser = allUsers.find { it.id != userID }
 
-            val currentUser = allUsers.find { it.id == userID }
-            val otherUser = allUsers.find { it.id != userID }
-
-            if (currentUser != null && otherUser != null) {
-                _uiState.update {
-                    it.copy(
-                        currentUser = currentUser,
-                        otherUser = otherUser,
-                        isLoading = false,
-                    )
-                }
-
-                // Mark messages from other user as read
-                markMessagesAsReadUseCase(senderID = otherUser.id, receiverID = currentUser.id)
-
-                // Load conversation
-                loadConversation(currentUser.id, otherUser.id)
+        if (currentUser != null && otherUser != null) {
+            _uiState.update {
+                it.copy(
+                    currentUser = currentUser,
+                    otherUser = otherUser,
+                    isLoading = false
+                )
             }
+
+            viewModelScope.launch {
+                markMessagesAsReadUseCase(senderID = otherUser.id, receiverID = currentUser.id)
+            }
+
+            loadConversation(currentUser.id, otherUser.id)
         }
     }
 
-    private fun loadConversation(userID1: Int, userID2: Int) {
-        viewModelScope.launch {
-            getChatConversationUseCase(userID1, userID2)
+    // Loads the conversation between two users and keeps listening for new messages
+    private fun loadConversation(currentUserId: Int, otherUserId: Int) {
+        // Cancel the previous conversation loading to avoid conflicts
+        conversationJob?.cancel()
+
+        conversationJob = viewModelScope.launch {
+            getChatConversationUseCase(currentUserId, otherUserId)
                 .catch { e ->
                     _uiState.update { it.copy(error = e.message) }
                 }
                 .collectLatest { messages ->
-                    _uiState.update { it.copy(messages = messages) }
+                    _uiState.update { state ->
+                        val newMap = state.conversations.toMutableMap()
+                        newMap[currentUserId] = messages
+                        state.copy(conversations = newMap)
+                    }
                 }
         }
     }
 
+    // Updates the message input field as the user types
     fun onMessageInputChange(input: String) {
         _uiState.update { it.copy(messageInput = input) }
     }
 
+    // Sends the current message to the other user
     fun sendMessage() {
         val state = _uiState.value
         val currentUser = state.currentUser ?: return

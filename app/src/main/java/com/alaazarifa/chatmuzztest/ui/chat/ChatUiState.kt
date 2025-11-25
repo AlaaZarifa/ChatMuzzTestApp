@@ -6,7 +6,7 @@ import com.alaazarifa.chatmuzztest.domain.model.User
 data class ChatUiState(
     val currentUser: User? = null,
     val otherUser: User? = null,
-    val messages: List<Message> = emptyList(),
+    val conversations: Map<Int, List<Message>> = emptyMap(),
     val messageInput: String = "",
     val isLoading: Boolean = true,
     val error: String? = null,

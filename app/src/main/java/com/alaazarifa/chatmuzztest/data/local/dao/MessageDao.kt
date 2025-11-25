@@ -1,10 +1,12 @@
 package com.alaazarifa.chatmuzztest.data.local.dao
 
+import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import com.alaazarifa.chatmuzztest.data.local.entity.MessageEntity
 import kotlinx.coroutines.flow.Flow
 
+@Dao
 interface MessageDao {
 
     @Insert
